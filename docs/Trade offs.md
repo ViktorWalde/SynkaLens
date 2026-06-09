@@ -1,103 +1,93 @@
-# Synka Lens — Trade-offs
+# Trade-offs — Synka Lens
 
-Documento honesto sobre as decisões que abrem mão de algo para priorizar outra coisa. Cada escolha tem custo. Este documento existe para que o custo de cada escolha seja explícito, e para dar contexto a decisões futuras de evolução.
-
----
+Decisões que abrem mão de algo para priorizar outra coisa. Cada escolha tem custo; este documento o torna explícito e dá contexto a decisões futuras de evolução.
 
 ## Python para a camada de dados
 
-### A escolha
-Python como linguagem do Synka Lens, em vez de C#/.NET (stack do SynkaCore e SynkaStudio).
+**Escolha:** Python, não C#/.NET (stack do SynkaCore e SynkaStudio).
 
-### O que se prioriza
-Alinhamento com o ecossistema de engenharia de dados. As ferramentas, bibliotecas e o vocabulário de dados — pandas, DuckDB, e o ferramental analítico em geral — vivem em Python. Código em Python é o que o mercado de engenharia de dados espera encontrar.
+**Prioriza:** alinhamento com o ecossistema de engenharia de dados. As ferramentas e o vocabulário de dados — DuckDB, pandas, Parquet — vivem em Python. É o que o mercado de dados espera encontrar no código.
 
-### Do que se abre mão
-- **Coesão de stack**: o ecossistema Synka passa a ter duas linguagens. Mais carga cognitiva, dois conjuntos de ferramentas.
-- **Garantias de compilação**: Python não impõe fronteiras de arquitetura nem tipos em tempo de compilação. Erros que um compilador pegaria aparecem em tempo de execução. Exige mais disciplina de design e testes.
+**Abre mão de:** coesão de stack (o ecossistema passa a ter duas linguagens) e garantias de compilação (Python não impõe fronteiras nem tipos em tempo de compilação; erros que um compilador pegaria aparecem em execução). Exige mais disciplina de design e cobertura de testes.
 
-### Quando reconsiderar
-A separação por linguagem segue a natureza de cada camada: coleta e operação resiliente em C#, análise em Python. Não há motivo previsto para unificar.
-
----
+**Reconsiderar:** a divisão por linguagem segue a natureza de cada camada — coleta resiliente em C#, análise batch em Python. Não há motivo previsto para unificar.
 
 ## DuckDB como motor de transformação
 
-### A escolha
-DuckDB para as transformações das camadas silver e gold, em vez de processar tudo com pandas.
+**Escolha:** DuckDB para as transformações de silver e gold, não pandas puro.
 
-### O que se prioriza
-Expressividade e desempenho. As transformações são escritas em SQL — a mesma linguagem que se usa para consultar a fonte — o que reforça o aprendizado de SQL e mantém a lógica de transformação declarativa. DuckDB é colunar e processa agregações sobre grandes volumes com eficiência, sem necessidade de servidor.
+**Prioriza:** expressividade e desempenho. As transformações são escritas em SQL — mesma linguagem que consulta a fonte — mantendo a lógica declarativa. DuckDB é colunar e processa agregações sobre grande volume sem servidor.
 
-### Do que se abre mão
-- **Uma dependência a mais**: para volumes triviais, pandas puro seria suficiente e teria uma peça a menos no projeto.
-- **Curva de aprendizado**: exige conhecer a API do DuckDB além do SQL.
+**Abre mão de:** uma dependência a mais (para volume trivial, pandas bastaria) e a curva de conhecer a API do DuckDB além do SQL.
 
-### Quando reconsiderar
-Se o projeto evoluir para volumes que exijam processamento distribuído, reavaliar Spark/PySpark — com a consciência de que processamento distribuído tem custo operacional real e raramente se justifica para os volumes de uma PME.
-
----
+**Reconsiderar:** se o volume exigir processamento distribuído, reavaliar Spark/PySpark — com a consciência de que processamento distribuído tem custo operacional real e raramente se justifica para volumes de PME.
 
 ## Streamlit para a apresentação
 
-### A escolha
-Streamlit para o dashboard, em vez de uma plataforma web tradicional (HTML/CSS/JS + API).
+**Escolha:** Streamlit, não uma plataforma web tradicional (HTML/CSS/JS + API).
 
-### O que se prioriza
-Foco em dados e lógica, não em desenvolvimento web. Streamlit elimina a camada de front-end tradicional, permitindo construir a apresentação inteiramente em Python e concentrar o esforço na arquitetura de dados.
+**Prioriza:** foco em dados e lógica. Streamlit elimina o front-end tradicional, permitindo construir a apresentação em Python e concentrar esforço na arquitetura de dados. Serve no navegador, acessível de qualquer dispositivo na rede sem instalação.
 
-### Do que se abre mão
-- **Controle fino de interface**: Streamlit é opinativo. Layouts muito customizados são limitados.
-- **Modelo de execução**: Streamlit reexecuta o script a cada interação. Para dashboards sobre dados já agregados, é irrelevante; em volume alto sem cache, vira gargalo, mitigável com cache explícito.
-- **Não serve para operação transacional**: Streamlit é adequado para analytics read-only. Entrada de dados operacional (apontamentos, ordens) é responsabilidade do SynkaStudio, não do Synka Lens. Forçar Streamlit nesse papel seria a ferramenta errada.
+**Abre mão de:** controle fino de interface (Streamlit é opinativo; layouts muito customizados são limitados) e eficiência do modelo de execução (reexecuta o script a cada interação — irrelevante para dashboards sobre dados já agregados, mitigável com cache em volume alto). Não serve para operação transacional; entrada de dados é responsabilidade do SynkaStudio.
 
-### Quando reconsiderar
-Enquanto o Synka Lens for analítico e read-only, Streamlit é adequado. Se houvesse necessidade de operação transacional, isso pertenceria a outro sistema.
-
----
+**Reconsiderar:** enquanto o Lens for analítico e read-only, Streamlit é adequado. Fidelidade visual total ou interação transacional apontariam para um front-end dedicado em versão futura.
 
 ## Extração completa, sem leitura incremental
 
-### A escolha
-A V1.0 lê todas as leituras da fonte a cada execução, sem rastrear o que já foi lido.
+**Escolha:** a V1.0 lê todas as leituras da fonte a cada execução.
 
-### O que se prioriza
-Simplicidade. Para o volume atual, extrair tudo é direto e correto, sem a complexidade de rastrear um ponto de corte.
+**Prioriza:** simplicidade. Para o volume atual, extrair tudo é direto e correto.
 
-### Do que se abre mão
-- **Escalabilidade**: quando a tabela tiver grande volume, carregar tudo na memória de uma vez é um gargalo de memória e tempo.
+**Abre mão de:** escalabilidade. Quando a tabela tiver grande volume, carregar tudo na memória é gargalo de tempo e memória.
 
-### Quando reconsiderar
-Na V1.1, implementar extração incremental por marca de progresso (high-water mark): ler apenas o que chegou desde a última execução, de forma idempotente. É o primeiro limite conhecido da V1.0.
+**Reconsiderar:** na V1.1, extração incremental por marca de progresso (high-water mark): ler apenas o que chegou desde a última execução, de forma idempotente. É o primeiro limite conhecido da V1.0.
 
----
+## Lógica de status replicada em SQL
+
+**Escolha:** a comparação valor-acima-do-limiar existe no domínio (Python, testada) e no SQL do silver.
+
+**Prioriza:** desempenho. A transformação roda em lote no DuckDB; chamar a função Python linha a linha seria ordens de magnitude mais lento.
+
+**Abre mão de:** fonte única absoluta da lógica — a comparação está em dois lugares. O limiar (o número) continua de fonte única, passado como parâmetro; apenas a comparação (`>`) está replicada.
+
+**Reconsiderar:** aceitável enquanto a regra de status é trivial. Se a lógica ficar complexa (múltiplas condições), avaliar processar em Python via Arrow, pesando o custo de desempenho.
 
 ## Conversão de NUMERIC para float
 
-### A escolha
-O campo `value`, armazenado como `NUMERIC` no PostgreSQL (mapeado para `Decimal` em Python), é convertido para `float` na ingestão.
+**Escolha:** o campo `value` (`NUMERIC` no PostgreSQL, `Decimal` em Python) é convertido para `float` na ingestão.
 
-### O que se prioriza
-Praticidade analítica. `float` é o tipo que as ferramentas de análise numérica esperam, mais leve de processar.
+**Prioriza:** praticidade analítica. `float` é o tipo esperado pelas ferramentas numéricas, mais leve de processar.
 
-### Do que se abre mão
-- **Exatidão decimal**: `float` tem precisão limitada. Para dados financeiros, essa troca seria incorreta.
+**Abre mão de:** exatidão decimal. Para dados financeiros, a troca seria incorreta.
 
-### Quando reconsiderar
-A escolha é adequada para telemetria de sensor, que já contém ruído físico e não exige exatidão decimal. Não se aplica a dados que exijam precisão exata.
+**Reconsiderar:** adequado para telemetria de sensor, que já contém ruído físico e não exige exatidão decimal. Não se aplica a dados que exijam precisão exata.
 
----
+## Dependência de dados de timezone (tzdata)
 
-## Schema do banco não versionado na V1.0
+**Escolha:** `tzdata` declarado como dependência de runtime.
 
-### A escolha
-Na V1.0, o schema do TimescaleDB é criado manualmente, fora do projeto.
+**Prioriza:** correção. O DuckDB precisa de dados de fuso para materializar `TIMESTAMPTZ`; os dados do SynkaCore são timezone-aware (a escolha correta para dados industriais).
 
-### O que se prioriza
-Velocidade inicial. O foco da V1.0 é o fluxo de dados, não a automação de infraestrutura.
+**Abre mão de:** nada substancial. O custo é uma dependência que só se manifesta em ambiente limpo — o tipo de dependência implícita que quebra em produção se não declarada. Por isso está no `pyproject.toml`.
 
-### Do que se abre mão
-- **Reprodutibilidade**: criar o ambiente do zero exige executar comandos de schema manualmente, com risco de esquecer e obter erros de tabela inexistente.
+**Reconsiderar:** não aplicável; é requisito do ambiente.
 
-### Quando reconsiderar
-Ao introduzir o `docker-compose.yml` do projeto, incluir um script de inicialização que cria o schema automaticamente na primeira subida do banco, eliminando o passo manual.
+## Schema do banco não versionado
+
+**Escolha:** na V1.0, o schema do TimescaleDB é criado manualmente, fora do projeto.
+
+**Prioriza:** velocidade inicial. O foco da V1.0 é o fluxo de dados, não automação de infraestrutura.
+
+**Abre mão de:** reprodutibilidade. Criar o ambiente do zero exige executar comandos de schema manualmente, com risco de erro por omissão.
+
+**Reconsiderar:** ao introduzir orquestração com docker-compose, incluir script de inicialização que cria o schema na primeira subida do banco.
+
+## Testes majoritariamente de integração
+
+**Escolha:** exceto os de domínio, os testes escrevem Parquet em disco e leem de volta.
+
+**Prioriza:** validação realista do comportamento das camadas sobre dados em formato real.
+
+**Abre mão de:** velocidade e isolamento puro. São rápidos hoje, mas dependem de I/O; alguns dependem do banco no ar.
+
+**Reconsiderar:** quando a suíte crescer, separar unitários (rápidos, sempre) de integração (sob demanda) com marcadores do pytest. Planejado para a V1.1.

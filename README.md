@@ -1,94 +1,97 @@
 # Synka Lens
 
-Camada analítica do ecossistema Synka. Lê séries temporais industriais coletadas pelo SynkaCore, transforma esses dados em métricas de chão de fábrica e as expõe em um dashboard para a gestão.
+Camada analítica do ecossistema Synka. Lê séries temporais industriais do TimescaleDB, calcula métricas de chão de fábrica e as expõe num dashboard. É uma aplicação read-only: observa e mede, não controla.
 
-Synka Lens é uma aplicação de analytics **read-only**: ele observa e mede o chão de fábrica, não o controla.
+## Problema
 
----
+Indústrias de pequeno e médio porte geram dados de chão de fábrica continuamente — temperatura, estados de máquina, ciclos — mas esses dados raramente viram informação para decisão. O SynkaCore resolve a coleta: lê sensores e persiste no TimescaleDB com resiliência. O dado persistido, porém, não responde às perguntas da gestão: a máquina está produzindo agora? Quanto do tempo ela rodou? Houve interrupções, quando, por quanto tempo?
 
-## O problema que resolve
+Synka Lens preenche essa lacuna. Lê o que o Core gravou, aplica regras de domínio e transformação, e entrega métricas legíveis num dashboard que dispensa conhecimento técnico para interpretar.
 
-Pequenas e médias indústrias geram dados de chão de fábrica continuamente — temperatura de equipamentos, estados de máquina, ciclos de produção — mas na prática esses dados raramente viram informação útil para decisão. Ficam presos em CLPs, planilhas e mensagens de WhatsApp.
+## Posição no ecossistema
 
-O SynkaCore resolve a primeira metade do problema: coleta esses dados com resiliência e os persiste de forma confiável em um banco de séries temporais. Mas dado bruto persistido não responde às perguntas que a gestão faz:
+O ecossistema separa três responsabilidades em três sistemas independentes:
 
-- A máquina está produzindo agora, ou está parada?
-- Que percentual do tempo ela passou efetivamente rodando?
-- Houve interrupções? Quando? Por quanto tempo?
+- **SynkaCore** — middleware OT/TI. Coleta de sensores e CLPs, persistência no TimescaleDB. Fonte de dados.
+- **SynkaStudio** — operação (MES). Ferramenta do operador: ordens, apontamentos. Produz dados operacionais.
+- **Synka Lens** — análise. Lê das fontes, calcula, apresenta. Consome dados; não produz.
 
-Synka Lens preenche essa lacuna. Ele lê os dados que o SynkaCore grava, aplica tratamento e regras de domínio, e transforma medições brutas em métricas que respondem a essas perguntas — apresentadas em um dashboard que a gestão consegue ler sem conhecimento técnico.
-
----
-
-## Onde o Synka Lens se encaixa no ecossistema
-
-O ecossistema Synka separa três responsabilidades em três sistemas independentes:
-
-- **SynkaCore** — middleware que integra OT/TI. Coleta dados de sensores e CLPs do chão de fábrica e os persiste no TimescaleDB. É a fonte de dados.
-- **SynkaStudio** — plataforma operacional (MES). É a ferramenta do operador: ordens de produção, apontamentos, execução. Produz dados operacionais.
-- **Synka Lens** — camada analítica. Lê dados das fontes, calcula métricas e as apresenta para a gestão. Consome dados; não os produz.
-
-Os três sistemas são **independentes em tempo de execução**. Nenhum chama o outro diretamente. Eles se comunicam por dado compartilhado, lendo das fontes — nunca por dependência direta. Se o Synka Lens estiver fora do ar, a coleta (Core) e a operação (Studio) continuam funcionando normalmente. Essa independência protege a operação contínua: a parte crítica (coleta) nunca depende da parte adiável (análise).
-
----
+Os três são independentes em tempo de execução: nenhum chama o outro diretamente. Comunicam-se por dado compartilhado, lendo das fontes. Se o Lens cai, coleta e operação seguem. A parte crítica (coleta) nunca depende da parte adiável (análise).
 
 ## Arquitetura
 
-Synka Lens é um **monólito modular**: um único processo, com responsabilidades separadas por fronteiras internas claras. A regra de dependência aponta para dentro — a apresentação depende da transformação, que depende do domínio. O domínio não depende de nenhuma tecnologia externa.
+Monólito modular: processo único, fronteiras internas claras. A dependência aponta para dentro — apresentação depende de transformação, que depende de domínio. O domínio não conhece tecnologia externa.
 
-O dado percorre três camadas, padrão consagrado em engenharia de dados:
+O dado percorre três camadas:
 
 ```
 TimescaleDB (fonte, read-only)
       │  extração
       ▼
-  bronze        cópia fiel dos dados brutos — ponto de recuperação
+  bronze    cópia fiel dos dados brutos — ponto de recuperação
       │  limpeza, detecção de gaps, classificação de status
       ▼
-  silver        dados confiáveis e enriquecidos
+  silver    dados confiáveis e enriquecidos
       │  agregação
       ▼
-  gold          métricas prontas para consumo
+  gold      métricas prontas para consumo
       │  leitura
       ▼
-  dashboard     apresentação (Streamlit) — só exibe, nunca calcula
+  dashboard apresentação (Streamlit) — exibe, não calcula
 ```
 
-Cada camada tem uma responsabilidade única e muda por uma razão independente das outras. A documentação detalhada de arquitetura está em [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Detalhes em [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Decisões e seus custos em [`docs/TRADE-OFFS.md`](docs/TRADE-OFFS.md).
 
----
-
-## Stack tecnológica
+## Stack
 
 | Componente | Tecnologia | Papel |
 |---|---|---|
-| Linguagem | Python | Orquestração do fluxo de dados |
-| Fonte de dados | TimescaleDB (PostgreSQL) | Origem das séries temporais |
-| Driver de banco | psycopg 3 | Conexão com o TimescaleDB |
+| Linguagem | Python | Orquestração do fluxo |
+| Fonte | TimescaleDB (PostgreSQL) | Origem das séries temporais |
+| Driver | psycopg 3 | Conexão com a fonte |
 | Transformação | DuckDB | Motor SQL das camadas silver e gold |
-| Formato intermediário | Parquet | Persistência colunar das camadas |
-| Apresentação | Streamlit | Dashboard analítico |
-| Gerenciador de pacotes | uv | Ambiente e dependências |
+| Formato intermediário | Parquet | Persistência colunar particionada |
+| Apresentação | Streamlit | Dashboard web read-only |
+| Pacotes | uv | Ambiente e dependências |
 
-As decisões por trás dessas escolhas, com seus trade-offs, estão em [`docs/TRADE-OFFS.md`](docs/TRADE-OFFS.md).
+## Execução
 
----
+Pré-requisitos: Python 3.14, uv, e um TimescaleDB acessível com a tabela `sensor_readings` populada (alimentada pelo SynkaCore).
 
-## Estado atual: V1.0
+Instalar dependências:
 
-A V1.0 entrega o menor corte vertical completo — o dado atravessando todas as camadas, da fonte ao dashboard, para uma máquina e uma métrica derivada.
+```bash
+uv sync
+uv pip install -e .
+```
 
-Escopo da V1.0:
+Configurar acesso ao banco em `.env` (ver `src/synka_lens/.env.example`).
 
-- Ingestão das leituras do TimescaleDB para a camada bronze
-- Camada silver com limpeza, detecção de gaps de conexão e classificação de status da máquina
-- Camada gold com cálculo de disponibilidade
-- Dashboard Streamlit com status atual, disponibilidade, gráfico temporal e tabela de leituras
-- Uma máquina (tag única) por enquanto
+Rodar o pipeline (extrai, transforma, calcula):
 
-O roadmap das versões seguintes está em [`docs/ROADMAP.md`](docs/ROADMAP.md).
+```bash
+uv run python run_pipeline.py
+```
 
----
+Abrir o dashboard:
+
+```bash
+./run_dashboard.sh
+```
+
+O dashboard sobe um servidor local (porta 8501) acessível pelo navegador, inclusive de outras máquinas na mesma rede.
+
+## Testes
+
+```bash
+uv run pytest -v
+```
+
+A suíte cobre as regras de domínio, cada camada de transformação, a integração entre camadas (end-to-end) e casos-limite (gaps, múltiplas máquinas, disponibilidade nos extremos, leitura única).
+
+## Estado atual
+
+V1.0: pipeline completo (bronze, silver, gold) e dashboard, para uma máquina e a métrica de disponibilidade. Roadmap das próximas versões em [`docs/ROADMAP.md`](docs/ROADMAP.md). O raciocínio completo da V1.0 está em `docs/contexto (V1.0).md`.
 
 ## Autor
 

@@ -1,36 +1,28 @@
-# Synka Lens — Arquitetura
+# Arquitetura — Synka Lens
 
-Este documento descreve a arquitetura de software do Synka Lens: as fronteiras entre os módulos, a regra de dependência e o porquê de cada decisão estrutural. Descreve o que existe na V1.0 e a estrutura preparada para crescer.
+Descreve a estrutura de software do Synka Lens: as fronteiras entre módulos, a regra de dependência, e o porquê de cada decisão estrutural.
 
----
+## Princípio organizador: separação por taxa de mudança
 
-## Princípio organizador: separar por taxa de mudança
-
-Os módulos do Synka Lens não são separados por tipo de tecnologia, mas por **responsabilidade que muda por uma razão independente**. Três responsabilidades mudam por motivos distintos:
+Os módulos são separados por responsabilidade que muda por razão independente, não por tipo de tecnologia. Três responsabilidades mudam por motivos distintos:
 
 - **Ingestão** muda quando a fonte muda — schema do TimescaleDB, nova tag, nova máquina. Não muda quando uma fórmula de métrica é ajustada.
-- **Transformação** muda quando uma regra de negócio muda — a definição de "máquina parada", a fórmula de disponibilidade. Não muda quando o dashboard ganha um gráfico novo.
+- **Transformação** muda quando uma regra de negócio muda — a definição de máquina parada, a fórmula de disponibilidade. Não muda quando o dashboard ganha um gráfico.
 - **Apresentação** muda quando uma pergunta visual muda — novo gráfico, novo filtro. Não muda quando a query de ingestão é corrigida.
 
-Manter essas responsabilidades em módulos separados garante que uma mudança em uma não force a abertura do código das outras. É onde bugs nascem quando a separação não existe.
-
----
+Separar essas responsabilidades em módulos distintos evita que uma mudança em uma force a abertura do código das outras.
 
 ## Monólito modular
 
-Synka Lens é um único processo, um único deploy. Não há rede entre as partes; tudo roda na mesma máquina, coeso.
+Processo único, deploy único, sem rede entre as partes. Microsserviços adicionariam latência, falhas parciais e complexidade de orquestração para separar componentes que rodam na mesma máquina — custo sem retorno para este problema.
 
-A alternativa — microsserviços, com ingestão e transformação em processos separados conversando por rede — adicionaria latência, falhas parciais e complexidade de orquestração para separar componentes que rodam no mesmo lugar. O custo operacional não se justifica para o problema.
+Modular significa fronteiras internas: cada camada tem uma responsabilidade e depende apenas da camada imediatamente interna.
 
-"Modular" significa que, dentro desse processo único, as responsabilidades têm fronteiras. A modularidade entrega o benefício (testabilidade, mudança isolada) sem o custo do microsserviço.
+### Fronteira por disciplina
 
-### Fronteira por disciplina, não por compilador
+Em linguagens compiladas com referências de projeto explícitas, o compilador impede um módulo de domínio de importar a infraestrutura. Python não tem essa imposição: nada impede a apresentação de importar a ingestão diretamente, furando a transformação.
 
-Em linguagens compiladas com referências de projeto explícitas, a fronteira entre camadas é imposta pelo compilador: um módulo de domínio não compila se importar a infraestrutura. Em Python, essa imposição não existe — nada impede que a camada de apresentação importe diretamente a ingestão, furando a transformação.
-
-A consequência prática: no Synka Lens, a regra de dependência é mantida por **disciplina consciente**, não por verificação automática. A linguagem permite a violação; cabe ao desenvolvedor não cometê-la. Menos cerimônia de código, mais responsabilidade de design.
-
----
+Aqui a regra de dependência é mantida por disciplina consciente, não por verificação automática. A linguagem permite a violação; cabe ao desenvolvedor não cometê-la. Menos cerimônia de código, mais responsabilidade de design.
 
 ## Regra de dependência
 
@@ -40,65 +32,64 @@ As dependências apontam para dentro:
 apresentação  →  transformação  →  domínio
 ```
 
-- A **apresentação** (dashboard) depende da transformação para obter métricas prontas.
-- A **transformação** depende do domínio para conhecer as regras de negócio.
-- O **domínio** não depende de nada externo — nem de DuckDB, nem de Streamlit, nem do driver de banco. Contém apenas o vocabulário e as regras do negócio.
+O domínio não importa nada externo — nem DuckDB, nem Streamlit, nem driver de banco. Contém apenas vocabulário e regras de negócio. A razão: o significado do negócio (o que é máquina rodando, como se calcula disponibilidade) é a parte mais estável e crítica, e não pode depender de detalhes voláteis como ferramenta de exibição ou formato de armazenamento.
 
-A razão de a seta apontar para dentro: o significado do negócio (o que é "máquina rodando", como se calcula disponibilidade) é a parte mais estável e mais crítica do sistema. Ele não pode depender de detalhes que mudam com frequência, como a ferramenta de exibição ou o formato de armazenamento.
+## Camadas de dados
 
----
+### Bronze
 
-## As três camadas de dados
+Cópia fiel da fonte, sem transformação, em Parquet. Serve de ponto de recuperação: se a lógica do silver tiver defeito, o reprocessamento parte do bronze, sem reextrair da fonte. No momento em que o bronze interpreta ou limpa o dado, perde essa função — a interpretação pode estar errada, e o original deixa de existir.
 
-O dado é processado em três estágios persistidos, cada um com uma responsabilidade única.
+A única coluna derivada é `date`, usada para particionamento físico (`date=AAAA-MM-DD/`), não como interpretação do dado. O DuckDB lê partições nesse formato nativamente, o que permite pular partições irrelevantes na leitura.
 
-### Bronze — cópia fiel
+### Silver
 
-Os dados brutos extraídos da fonte, sem transformação, persistidos em Parquet.
+Onde residem qualidade e enriquecimento. Para cada leitura, calcula:
 
-Existe para servir de **ponto de recuperação**. Se a lógica de transformação tiver um defeito, o reprocessamento parte do bronze, sem necessidade de reextrair da fonte. O custo é duplicação de armazenamento; o benefício é desacoplar a ingestão da transformação no tempo e proteger contra reextração custosa.
+- O **intervalo desde a leitura anterior**, via `LAG(time)`.
+- Se o intervalo é um **gap de conexão** — período em que o coletor esteve cego (queda de rede, de banco, reinício). Gap não é máquina parada; é ausência de medição. Confundir os dois corrompe a métrica. O critério é o intervalo exceder o limiar de gap.
+- O **status** — rodando ou parada, conforme o valor exceda ou não o limiar de valor.
 
-### Silver — dados confiáveis
+A window function usa `PARTITION BY tag`: cada máquina tem sua própria sequência temporal. Com uma tag, não há diferença visível; com várias, impede que o cálculo de intervalo de uma máquina use a leitura de outra.
 
-A camada onde mora a lógica de qualidade e enriquecimento:
+A separação entre bronze e silver existe porque a limpeza é interpretação que pode mudar, enquanto o dado bruto é fato que não muda.
 
-- Limpeza e normalização
-- Detecção de **gaps de conexão** — períodos sem leitura, identificados pela diferença entre timestamps consecutivos. Ausência de dado é tratada como informação, não como erro: uma máquina parada e um coletor offline são situações diferentes.
-- Classificação de **status** por leitura — para cada ponto no tempo, a máquina estava rodando ou parada, segundo a regra de domínio.
+### Gold
 
-A separação entre bronze e silver existe porque a limpeza é uma interpretação que pode mudar, enquanto o dado bruto é um fato que não muda.
+Agrega o status do silver em disponibilidade — percentual do tempo rodando. A duração de cada leitura é o tempo até a próxima, via `LEAD(time)`.
 
-### Gold — métricas para consumo
+O tempo de gap é excluído do cálculo: disponibilidade = tempo rodando / (rodando + parado), sem o tempo cego no denominador. Contabilizar o gap como parada puniria a máquina por um período que ninguém mediu; como rodando, inflaria a métrica com tempo não observado. O tempo de gap é reportado à parte, como indicador de qualidade da coleta.
 
-Agregações prontas para a apresentação. Na V1.0, a **disponibilidade**: o percentual do tempo em que a máquina esteve rodando, calculado a partir do status produzido no silver.
+## Duas noções de gap
 
-A separação entre silver e gold existe porque o consumo precisa de dados moldados para perguntas de negócio, com granularidade e propósito diferentes do silver.
+Há dois conceitos de gap no projeto, e são respostas a perguntas diferentes:
 
----
+- No **silver**, gap é calculado com `LAG` (intervalo para trás): a leitura recebe a marca se o intervalo *desde a anterior* excede o limiar. Responde "esta leitura veio depois de um buraco?".
+- No **gold**, gap é avaliado sobre a duração calculada com `LEAD` (intervalo para frente): o trecho de tempo é cego se o intervalo *até a próxima* excede o limiar. Responde "este trecho de tempo foi cego?".
 
-## A regra de fronteira da apresentação
+As duas perspectivas não coincidem na mesma linha. O gold avalia o gap sobre a própria duração que soma, em vez de herdar a marca do silver — caso contrário, a marca (ancorada no intervalo para trás) não alinharia com a duração (intervalo para frente), e o cálculo erraria.
 
-O dashboard **nunca calcula métrica**. Ele lê a camada gold já calculada e a exibe.
+## Fronteira da apresentação
 
-Se uma fórmula de métrica fosse calculada dentro do dashboard, ela ficaria presa na camada de apresentação: não testável isoladamente, e reexecutada a cada interação do usuário. A responsabilidade de calcular é da camada gold, que é testada. A apresentação é vidro, não cérebro.
+O dashboard não calcula métrica. Lê a camada gold já calculada e exibe. Uma fórmula calculada dentro do dashboard ficaria presa na apresentação — não testável isoladamente, e reexecutada a cada interação do usuário (o Streamlit reexecuta o script a cada evento). Calcular é responsabilidade da camada gold, testada. A apresentação é vidro.
 
----
+A camada de leitura (`app/data_access.py`) é separada do dashboard (`app/dashboard.py`): a primeira lê os Parquets e serve em pandas; o segundo só desenha. Agregações para exibição (como média por minuto no gráfico) ficam na camada de leitura, não no dashboard.
 
-## O domínio como fonte única de regra
+## Domínio como fonte única de regra
 
-Regras de negócio críticas — como o limiar que distingue "rodando" de "parado" — não são valores espalhados pelo código. São conhecimento de domínio, isolado no módulo de domínio, configurável e testável a partir de uma fonte única.
+Regras críticas — como o limiar que distingue rodando de parada — não são valores espalhados pelo código. Vivem no módulo de domínio, configuráveis, a partir de fonte única, e são passadas ao SQL como parâmetros nomeados. Um limiar repetido dentro de uma query acopla regra de negócio a detalhe de implementação; quando muda (máquina diferente, recalibração), a mudança deve ocorrer num único lugar.
 
-Um limiar repetido dentro de uma query de transformação acopla uma regra de negócio a um detalhe de implementação. Quando o limiar muda — máquina diferente, sensor diferente, recalibração — a mudança deve ocorrer em um único lugar.
-
----
+O domínio usa classes para modelar dados (`Enum` para o conjunto fechado de status, `dataclass` imutável para os limiares) e funções puras para operar sobre dados (classificação, detecção de gap). Funções puras — entrada e saída, sem estado nem I/O — são trivialmente testáveis.
 
 ## Estrutura de diretórios
 
-A estrutura materializa conforme o código de cada camada passa a existir. Não se criam pastas vazias antecipando um futuro não construído.
+A estrutura materializa conforme o código de cada camada passa a existir; não se criam pastas vazias antecipando o que não foi construído.
 
 ```
 SynkaLens/
 ├── pyproject.toml
+├── run_pipeline.py        orquestrador: encadeia as camadas sobre dados reais
+├── run_dashboard.sh       executa o dashboard a partir da raiz do projeto
 ├── README.md
 ├── docs/
 ├── src/
@@ -107,7 +98,11 @@ SynkaLens/
 │       ├── ingestion/             fronteira com a fonte (TimescaleDB)
 │       ├── transformation/        bronze, silver, gold
 │       └── domain/                regras e vocabulário do negócio
-├── app/                           dashboard Streamlit
+├── app/
+│   ├── data_access.py             leitura dos Parquets, serve em pandas
+│   └── dashboard.py               apresentação (Streamlit)
 ├── data/                          artefatos locais (não versionado)
-└── tests/                         testes da lógica de domínio e métricas
+└── tests/
 ```
+
+O pacote `synka_lens` é instalado em modo editável, o que torna os imports consistentes entre execução de testes (pytest, a partir da raiz) e execução do dashboard (Streamlit, com a raiz no `PYTHONPATH` via `run_dashboard.sh`).
